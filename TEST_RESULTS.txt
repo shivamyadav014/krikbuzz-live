@@ -1,0 +1,7 @@
+Latest local run: 15 tests PASS
+50 concurrent fans (single gateway): 23.9 ms max request-to-receipt
+50 concurrent fans (two gateway processes, shared SQLite durable fallback): 54.5 ms max
+Tests: JWT/role enforcement; score and extras; reconnect sequence; prediction locks; chat and global rate limit; split-node replay and simulator cadence; mocked provider and asynchronous innings summary; mocked Web Push sender and endpoint protection.
+Actual Redis integration: source + optional test/CI ready, not exercised here (no Redis/Docker).
+Actual cloud LLM and browser push: need provider key, VAPID subject, installed deps and target browser.
+Actual hosted load test: use scripts/check_live.py on your deployed origin.
