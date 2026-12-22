@@ -12,6 +12,53 @@ def has_abuse(text):
     normalized = text.lower().translate(str.maketrans({"0":"o","1":"i","3":"e","4":"a","5":"s","@":"a"}))
     return bool(ABUSE.search(normalized) or any(x in compact for x in ABUSE_COMPACT))
 
+# Only the questions whose complete intent is supported by the current-innings
+# facts may reach the model. Matching a keyword inside an unrelated question is
+# unsafe: "2011 World Cup score" is not a question about this simulated match.
+QUESTION_PATTERNS = {
+    "TOP": (
+        r"(?:who is (?:the )?)?(?:current )?(?:top scorer|highest scorer|highest run scorer|leading batter|best batsman)",
+        r"(?:who|which batter|which batsman) (?:has )?(?:scored|has) (?:the )?(?:most|highest) runs",
+        r"who has (?:the )?most runs",
+    ),
+    "RATE": (r"(?:what is (?:the )?)?(?:current |live )?run ?rate",),
+    "LAST": (
+        r"(?:what (?:was|is) (?:the )?|what happened (?:on|in) (?:the )?)?(?:last|previous) (?:ball|delivery)",
+    ),
+    "BOUNDARIES": (
+        r"(?:how many )?(?:boundaries|fours?(?: and sixes?)?|sixes?)(?: (?:have been|were) (?:hit|scored))?",
+    ),
+    "WICKETS": (
+        r"(?:how many )?wickets?(?: (?:have fallen|have been lost|lost|taken))?",
+        r"(?:who has taken (?:the )?most wickets|who is (?:the )?top bowler|top bowler)",
+    ),
+    "TARGET": (r"(?:what is (?:the )?)?(?:current |chase )?target",),
+    "OVER": (
+        r"(?:what is (?:the )?)?current over",
+        r"(?:how many )?(?:overs|legal balls|legal deliveries|deliveries)(?: (?:have been |were )?bowled)?",
+    ),
+    "SCORE": (
+        r"(?:what is (?:the )?)?(?:current |live )?score",
+        r"(?:how many runs|total runs)(?: (?:have been |were )?scored)?",
+    ),
+}
+
+
+def question_category(question):
+    """Return one supported current-match category, or None. No invented scope."""
+    q = " ".join(question.lower().replace("’", "'").split()).rstrip("?!.,")
+    q = re.sub(r"\b(what|who)'s\b", r"\1 is", q)
+    q = re.sub(r"^(?:please |(?:tell|show) me (?:about )?(?:the )?)", "", q)
+    q = re.sub(
+        r"(?: (?:right now|now|currently|so far|please|in (?:the current|this|the live|the demo) (?:innings|match)|for this (?:innings|match)))+$",
+        "", q
+    ).strip()
+    for category, patterns in QUESTION_PATTERNS.items():
+        if any(re.fullmatch(pattern, q) for pattern in patterns):
+            return category
+    return None
+
+
 class AI:
     def __init__(self):
         self.key = os.getenv("LLM_API_KEY", "").strip()

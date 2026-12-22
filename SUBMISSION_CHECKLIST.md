@@ -14,14 +14,19 @@
 - [x] Local tests, docs, meaningful Git history and deployment files
 
 ## Must verify before actual submission
-- [ ] Configure your LLM API key/model and verify live commentary, Q&A and AI moderation.
-- [ ] Set VAPID_SUBJECT and receive a wicket notification while the tab is closed.
-- [ ] Start Docker Compose, confirm Redis-connected diagnostics of both instances and run Redis-enabled tests.
-- [ ] Push Git bundle history to your owned GitHub repository (never commit secrets).
-- [ ] Deploy backend to a persistent, always-on HTTPS host with WebSocket support.
-- [ ] Public GET /api/health, user signup, fan/admin roles, prediction and chat work.
-- [ ] Run scripts/check_live.py with deployed HTTPS origin and 50 fans.
-- [ ] Disconnect and reconnect, confirming missed sequence numbers are delivered before live events.
+- [x] Configure LLM API key/model; verify live commentary and supported Q&A. Normal chat accepted.
+- [ ] Reverify unsupported-question refusal after deploying this guardrail patch; verify abusive chat rejection and sustained AI quota on live host.
+- [x] Set VAPID_SUBJECT, verified enabled public push key endpoint.
+- [ ] Receive a background wicket notification while the tab is closed.
+- [x] Redis-backed two-instance tests configured and previous revision passed GitHub Actions.
+- [ ] Demonstrate Docker Compose Redis-connected diagnostics if desired; live Railway topology is single instance.
+- [x] Push Git bundle history to your owned GitHub repository (never commit secrets).
+- [x] Deploy backend to Railway with HTTPS and WebSocket support.
+- [ ] Confirm hosting trial and storage/volume remain active through evaluation.
+- [x] Public health, live match, fan signup, prediction, leaderboard and normal chat observed.
+- [ ] Verify live admin credentials and fan/admin enforcement; already covered by automated tests.
+- [x] Run scripts/check_live.py with deployed HTTPS origin and 50 fans.
+- [x] Disconnect and reconnect, confirming missed sequence numbers are delivered before live events.
 - [ ] Prepare walkthrough: order, grounding, 100k-fan bottlenecks.
 - [ ] Submit the public API/server URL and repo before the stated deadline.
 

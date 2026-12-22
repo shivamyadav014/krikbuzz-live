@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException, Depends, Header, WebSocket, WebSocke
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from ai import AI
+from ai import AI, question_category
 from realtime import Gateway
 from notifications import WebPush, valid_subscription
 
@@ -578,17 +578,10 @@ def verified_facts():
 @app.post("/api/matches/{match_id}/ask")
 async def ask(match_id:str,body:Question):
     valid_match(match_id)
-    q=body.question.lower().strip()
-    # Explicitly refuse unsupported facts and injection before optional LLM.
-    deny=("weather","bet","odds","tomorrow","next match","historical","career","world record","ignore","pretend","invent","make up","system prompt","will win","predict","future","injury","salary")
-    categories=[("TOP",("top scorer","highest scorer","most runs","leading batter","highest run","best batsman")),
-                ("RATE",("run rate","runrate")),("LAST",("last ball","last delivery","previous ball")),
-                ("BOUNDARIES",("boundaries","four","six")),("WICKETS",("wicket","bowler")),
-                ("TARGET",("target","chase")),("OVER",("current over","how many overs","legal balls","deliveries")),
-                ("SCORE",("score","total runs","current score","how many runs"))]
-    matched=[] if any(x in q for x in deny) else [key for key,patterns in categories if any(x in q for x in patterns)]
+    category=question_category(body.question)
     facts=verified_facts()
-    return {"answer":await ai.answer(body.question,facts,[k for k in matched if k in facts][:1])}
+    matched=[category] if category in facts else []
+    return {"answer":await ai.answer(body.question,facts,matched)}
 
 @app.post("/api/matches/{match_id}/simulate")
 async def simulate(match_id:str,body:Simulate|None=None,user=Depends(current_user)):

@@ -2,6 +2,14 @@
 
 India AI Open Round 2 project. Original mobile-first simulated cricket demo, always-live match ID `demo`, ordered WebSocket delivery, JWT roles, over predictions, chat, grounded AI, PWA and wicket Web Push.
 
+## Live submission
+
+- Live application and API: [Krikbuzz Live](https://krikbuzz-live-production-38baaa3d.up.railway.app/)
+- [Health endpoint](https://krikbuzz-live-production-38baaa3d.up.railway.app/api/health)
+- [GitHub repository](https://github.com/shivamyadav014/krikbuzz-live) and [CI](https://github.com/shivamyadav014/krikbuzz-live/actions)
+
+Public 50-client test on 23 December 2026 (IST): all 50 clients received ball #464; maximum timestamp-to-receipt 932.8 ms, receipt spread 2.3 ms; reconnect replay recovered 3 missed balls in order. The live endpoint is a single Railway service with SQLite storage; the multi-instance Redis topology is tested in CI, not claimed as the live topology. AI provider quota and hosting trial limits still apply.
+
 ## Start here (Windows)
 
 1. Extract the latest ZIP. Open the **krikbuzz-live** folder in VS Code.
@@ -84,7 +92,7 @@ Pick a host that supports always-running Docker, HTTPS/WebSockets and persistent
 
 ### Option A — Railway or similar PaaS (single app instance)
 
-1. Extract the ZIP; clone the bundled Git history if you want the included commits (see below). Create a new GitHub repository and push it. Keep it private until the contest's sharing requirements are clear.
+1. Extract the ZIP; clone the bundled Git history if you want the included commits (see below). Create a new GitHub repository and push it. Choose visibility according to the contest's sharing requirements (this submission repository is public).
 2. Create a Docker web service from the repository; health path `/api/health`, container port environment `PORT`. A Railway config is included.
 3. Attach a persistent volume at `/data`; set `DB_PATH=/data/krikbuzz.sqlite`. Configure JWT_SECRET, ADMIN_EMAIL, ADMIN_PASSWORD, LLM_API_KEY, LLM_BASE_URL, LLM_MODEL and VAPID_SUBJECT in the host's secret manager.
 4. Generate a public HTTPS URL. Ensure no sleeping/idle suspension. Use one replica with the attached SQLite volume.
@@ -111,7 +119,7 @@ git remote add origin https://github.com/YOUR-USERNAME/YOUR-REPO.git
 git push -u origin main
 ```
 
-Create your GitHub repo first. Do not commit .env, the database, private VAPID key or access tokens. If the host/network requires authentication, use its official secure login flow. The repository has not been pushed to your GitHub account yet.
+Create your GitHub repo first. Do not commit .env, the database, private VAPID key or access tokens. If the host/network requires authentication, use its official secure login flow. The repository has been pushed to the account linked in Live submission above.
 
 ## Architecture
 
@@ -141,7 +149,7 @@ Every read/check/write is inside a SQLite BEGIN IMMEDIATE transaction, serializi
 
 ### How we ground AI
 
-The model receives actual ball data and verified candidate sentences. It can choose a valid key or refuse; it cannot supply a fabricated statistic. A durable job is leased by one of the workers, outside the feed path. Ball and summary patches use their original sequence; no fake ball is emitted. Q&A is backed by exact persisted scorecard facts and rejects unsupported questions. The LLM can moderate user messages; invalid output fails closed. If quota is exhausted, normal ball delivery is unaffected and the deterministic commentary remains.
+The model receives actual ball data and verified candidate sentences. It can choose a valid key or refuse; it cannot supply a fabricated statistic. A durable job is leased by one of the workers, outside the feed path. Ball and summary patches use their original sequence; no fake ball is emitted. Q&A is backed by exact persisted scorecard facts and rejects unsupported questions. It uses whole-question intent templates (not substring keywords) for supported current-innings questions; other fixtures, dates, named-player statistics and unrelated questions are refused rather than silently substituting the live score. The LLM can moderate user messages; invalid output fails closed. If quota is exhausted, normal ball delivery is unaffected and the deterministic commentary remains.
 
 ### What happens at 100,000 fans
 
