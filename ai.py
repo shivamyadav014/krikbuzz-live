@@ -64,6 +64,11 @@ class AI:
             return "I can't answer that from the stored match data."
         return facts[choice if choice in matched else matched[0]]
 
+    async def innings_summary(self, score, candidates):
+        """LLM chooses the most useful three verified highlights, never new numbers."""
+        choice = await self.choose("Select the best set of exactly three highlights for this completed cricket innings. All numbers are verified. Focus on important performance; never invent a statistic.", {"score":score,"highlight_sets":candidates},list(candidates))
+        return candidates.get(choice,candidates["A"]), bool(choice in candidates)
+
     async def close(self):
         if self.client:
             await self.client.aclose()

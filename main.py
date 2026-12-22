@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 import time
 from collections import defaultdict
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -18,6 +18,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from ai import AI
+from realtime import Gateway
+from notifications import WebPush, valid_subscription
 
 try:
     from dotenv import load_dotenv
@@ -43,6 +45,9 @@ CREATE TABLE IF NOT EXISTS predictions(match_id TEXT NOT NULL,innings INTEGER NO
 CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY AUTOINCREMENT,match_id TEXT NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),name TEXT NOT NULL,text TEXT NOT NULL,created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS chat_attempts(user_id TEXT NOT NULL,created REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS chat_attempts_user_time ON chat_attempts(user_id,created);
+CREATE TABLE IF NOT EXISTS event_log(id INTEGER PRIMARY KEY AUTOINCREMENT,body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ai_jobs(seq INTEGER PRIMARY KEY REFERENCES balls(seq),lease_until REAL NOT NULL DEFAULT 0,lease_token TEXT,done INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS push_subscriptions(endpoint TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),p256dh TEXT NOT NULL,auth TEXT NOT NULL,created REAL NOT NULL);
 """)
 def get_secret():
     configured = os.getenv("JWT_SECRET", "").strip()
@@ -53,7 +58,7 @@ def get_secret():
     db.execute("INSERT OR IGNORE INTO settings VALUES('jwt_secret',?)",(secrets.token_urlsafe(48),))
     return db.execute("SELECT value FROM settings WHERE key='jwt_secret'").fetchone()[0]
 SECRET = get_secret()
-INTERVAL = min(3.0,max(.2,float(os.getenv("BALL_INTERVAL","2.7"))))
+INTERVAL = min(2.85,max(.2,float(os.getenv("BALL_INTERVAL","2.7"))))
 OVERS = max(1,int(os.getenv("OVERS_PER_INNINGS","5")))
 TEAMS = [
     {"code":"IND","name":"India","flag":"🇮🇳","players":["Rohit Sharma","Shubman Gill","Virat Kohli","Suryakumar Yadav","Hardik Pandya","Ravindra Jadeja","Rishabh Pant","Axar Patel","Kuldeep Yadav","Jasprit Bumrah","Mohammed Siraj"]},
@@ -85,7 +90,7 @@ def issue(row):
     token=jwt.encode({"sub":row["id"],"iat":now,"exp":now+86400*7},SECRET,algorithm="HS256")
     return {"token":token,"user":public_user(row)}
 
-def current_user(authorization: str | None = Header(default=None)):
+async def current_user(authorization: str | None = Header(default=None)):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(401,"Bearer token required")
     try:
@@ -144,8 +149,8 @@ def leaderboard():
                          GROUP BY u.id,u.name ORDER BY points DESC,correct DESC,u.name LIMIT 100""").fetchall()
     return [{"rank":i+1,**dict(row)} for i,row in enumerate(rows)]
 
-def publish(message):
-    # Called inside the same lock as commit and subscriber registration.
+def fanout(message):
+    # Called with the local lock by the ordered durable event-log reader.
     # Each client's queue decouples network writes from the simulator.
     for q in tuple(subscribers["demo"]):
         try: q.put_nowait(message)
@@ -153,6 +158,20 @@ def publish(message):
             subscribers["demo"].discard(q)
             while not q.empty(): q.get_nowait()
             q.put_nowait(None)  # Close slow consumers; reconnect uses durable replay.
+
+gateway = Gateway(db, lock, fanout)
+push = WebPush(db, lock)
+
+@contextmanager
+def atomic():
+    """Serialize read/check/write across processes with the SQLite writer lock."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        db.execute("COMMIT")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
 
 def candidates(ball):
     batter=ball["batter"]; bowler=ball["bowler"]; runs=ball["runs"]
@@ -168,17 +187,58 @@ def spawn(coro):
     tasks.add(task)
     task.add_done_callback(tasks.discard)
 
-async def enrich(ball):
-    # Commentary is a separate message with same seq — never a second ball.
-    text,model_used=await ai.commentary(ball,candidates(ball))
+async def enrich(seq, lease_token):
+    """Process a durable AI job outside the lock; patch only verified commentary."""
     async with lock:
-        row=db.execute("SELECT body FROM balls WHERE seq=?",(ball["seq"],)).fetchone()
-        if not row: return
-        stored=json.loads(row["body"])
-        stored["commentary"]=text
-        stored["commentarySource"]="llm" if model_used else "rules"
-        db.execute("UPDATE balls SET body=? WHERE seq=?",(json.dumps(stored),ball["seq"]))
-        publish({"type":"commentary","seq":ball["seq"],"commentary":text,"source":stored["commentarySource"]})
+        row=db.execute("SELECT body FROM balls WHERE seq=?",(seq,)).fetchone()
+    if not row:
+        return
+    ball=json.loads(row["body"])
+    text,model_used=await ai.commentary(ball,candidates(ball))
+    highlights,summary_used=(None,False)
+    if ball["score"]["complete"]:
+        highlights,summary_used=await ai.innings_summary(ball["score"], summary_options(ball["score"]))
+    async with lock:
+        with atomic():
+            claim=db.execute("SELECT lease_token,done FROM ai_jobs WHERE seq=?",(seq,)).fetchone()
+            if not claim or claim["done"] or claim["lease_token"]!=lease_token:
+                return
+            row=db.execute("SELECT body FROM balls WHERE seq=?",(seq,)).fetchone()
+            stored=json.loads(row["body"])
+            stored["commentary"]=text
+            stored["commentarySource"]="llm" if model_used else "rules"
+            gateway.append({"type":"commentary","seq":seq,"commentary":text,"source":stored["commentarySource"]})
+            if highlights:
+                stored["summary"]=highlights
+                stored["summarySource"]="llm" if summary_used else "rules"
+                gateway.append({"type":"summary","seq":seq,"innings":stored["innings"],"summary":highlights,"source":stored["summarySource"]})
+            db.execute("UPDATE balls SET body=? WHERE seq=?",(json.dumps(stored),seq))
+            db.execute("UPDATE ai_jobs SET done=1 WHERE seq=?",(seq,))
+        gateway.committed()
+
+async def ai_worker():
+    while True:
+        if not ai.enabled:
+            await asyncio.sleep(1)
+            continue
+        claimed=None
+        async with lock:
+            with atomic():
+                row=db.execute("SELECT seq FROM ai_jobs WHERE done=0 AND lease_until<=? AND attempts<3 ORDER BY seq LIMIT 1",(time.time(),)).fetchone()
+                if row:
+                    token=secrets.token_hex(16)
+                    db.execute("UPDATE ai_jobs SET lease_until=?,lease_token=?,attempts=attempts+1 WHERE seq=?",(time.time()+30,token,row["seq"]))
+                    claimed=(row["seq"],token)
+        if not claimed:
+            await asyncio.sleep(.25)
+            continue
+        try:
+            await enrich(*claimed)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            import logging;logging.exception("AI enrichment failed; lease will expire for retry")
+            await asyncio.sleep(.5)
 
 def make_ball(s, forced=None):
     forced=forced or {}
@@ -225,10 +285,23 @@ def summary(s):
     bowler=max(s["bowlers"].items(),key=lambda p:p[1]["wickets"],default=("No bowler",{"wickets":0}))
     return [f"{s['team']} finished on {s['runs']}/{s['wickets']} in {s['overs']} overs.",f"{top[0]} led the batting with {top[1]['runs']} runs.",f"{bowler[0]} took {bowler[1]['wickets']} wickets."]
 
-async def delivery(forced=None):
+def summary_options(s):
+    base=summary(s)
+    boundaries=sum(b["fours"] for b in s["batters"].values())
+    sixes=sum(b["sixes"] for b in s["batters"].values())
+    return {"A":base, "B":[base[0],base[1],f"The innings included {boundaries} fours and {sixes} sixes."],
+            "C":[base[0],f"The final run rate was {s['runRate']:.2f} runs per over.",base[2]]}
+
+async def delivery(forced=None,automatic=False,seed=False):
     async with lock:
-        db.execute("BEGIN IMMEDIATE")
-        try:
+        with atomic():
+            previous=last_ball()
+            # Both replicas may tick, but only the process that wins this
+            # transactional check can create the next automatic delivery.
+            if seed and previous:
+                return None
+            if automatic and previous and time.time()*1000-previous["timestamp"] < INTERVAL*1000:
+                return None
             s=next_state()
             ball,closed,total=make_ball(s,forced)
             cursor=db.execute("INSERT INTO balls(match_id,innings,over,legal,runs,body) VALUES('demo',?,?,?,?,?)",(ball["innings"],ball["over"],int(ball["legal"]),ball["runs"],"{}"))
@@ -238,22 +311,28 @@ async def delivery(forced=None):
                 for predicted in BUCKETS:
                     db.execute("UPDATE predictions SET points=?,actual=? WHERE match_id='demo' AND innings=? AND over=? AND bucket=? AND points IS NULL",(points(predicted,actual),actual,ball["innings"],ball["over"],predicted))
             if s["complete"]:
-                # Cancel impossible future predictions for a prematurely ended innings.
                 db.execute("DELETE FROM predictions WHERE match_id='demo' AND innings=? AND over>? AND points IS NULL",(ball["innings"],ball["over"]))
                 ball["summary"]=summary(s)
+                ball["summarySource"]="rules"
             db.execute("UPDATE balls SET body=? WHERE seq=?",(json.dumps(ball),ball["seq"]))
-            db.execute("COMMIT")
-        except BaseException:
-            db.execute("ROLLBACK");raise
-        publish(ball)
-        if closed: publish({"type":"leaderboard","leaderboard":leaderboard()})
-        if ai.enabled: spawn(enrich(ball))
+            gateway.append(ball)
+            if closed:
+                gateway.append({"type":"leaderboard","leaderboard":leaderboard()})
+            if ai.enabled:
+                db.execute("INSERT OR IGNORE INTO ai_jobs(seq) VALUES(?)",(ball["seq"],))
+        gateway.committed()
+        if ball["wicket"] and push.enabled:
+            spawn(push.wicket(ball))
         return ball
 
 async def simulator():
     while True:
-        await asyncio.sleep(INTERVAL)
-        try: await delivery()
+        await asyncio.sleep(.07)
+        try:
+            # Avoid taking a write lock on each idle timer tick.
+            previous=last_ball()
+            if not previous or time.time()*1000-previous["timestamp"] >= INTERVAL*1000:
+                await delivery(automatic=True)
         except Exception:
             import logging;logging.exception("Simulator delivery failed")
 
@@ -262,19 +341,24 @@ async def lifespan(app):
     admin_email=os.getenv("ADMIN_EMAIL","").strip().lower();admin_password=os.getenv("ADMIN_PASSWORD","")
     if admin_email and admin_password:
         if len(admin_password)<8: raise RuntimeError("ADMIN_PASSWORD must have at least 8 characters")
-        existing=db.execute("SELECT id,role FROM users WHERE email=?",(admin_email,)).fetchone()
-        if existing and existing["role"]!="admin":
-            raise RuntimeError("ADMIN_EMAIL already belongs to a fan; choose a reserved admin email.")
-        if not existing: db.execute("INSERT INTO users VALUES(?,?,?,?,?)",(secrets.token_hex(16),admin_email,"Match Admin",password_hash(admin_password),"admin"))
-    if not last_ball():
-        # Start at the first ball; no fake historic data.
-        await delivery({"runs":0})
-    task=asyncio.create_task(simulator())
-    try: yield
+        hashed=await asyncio.to_thread(password_hash,admin_password)
+        with atomic():
+            existing=db.execute("SELECT id,role FROM users WHERE email=?",(admin_email,)).fetchone()
+            if existing and existing["role"]!="admin":
+                raise RuntimeError("ADMIN_EMAIL already belongs to a fan; choose a reserved admin email.")
+            if not existing:
+                db.execute("INSERT INTO users VALUES(?,?,?,?,?)",(secrets.token_hex(16),admin_email,"Match Admin",hashed,"admin"))
+    await gateway.start()
+    await delivery({"runs":0},seed=True)
+    workers=[asyncio.create_task(simulator())]
+    if ai.enabled:
+        workers += [asyncio.create_task(ai_worker()) for _ in range(3)]
+    try:
+        yield
     finally:
-        task.cancel()
-        for t in list(tasks): t.cancel()
-        await asyncio.gather(task,*list(tasks),return_exceptions=True)
+        for task in workers+list(tasks): task.cancel()
+        await asyncio.gather(*workers,*list(tasks),return_exceptions=True)
+        await gateway.close()
         await ai.close()
 
 app=FastAPI(title="Krikbuzz Live API",version="1.0.0",lifespan=lifespan)
@@ -294,6 +378,14 @@ class Chat(BaseModel):
     text:str=Field(min_length=1,max_length=500)
 class Question(BaseModel):
     question:str=Field(min_length=1,max_length=500)
+class PushKeys(BaseModel):
+    p256dh: str=Field(min_length=20,max_length=180)
+    auth: str=Field(min_length=10,max_length=80)
+class PushSubscription(BaseModel):
+    endpoint: str=Field(min_length=15,max_length=2000)
+    keys: PushKeys
+class PushRemove(BaseModel):
+    endpoint: str=Field(min_length=15,max_length=2000)
 class Simulate(BaseModel):
     runs:int|None=Field(default=None,ge=0,le=6)
     wicket:bool=False
@@ -326,7 +418,7 @@ async def matches():
     last=last_ball();s=next_state()
     return {"matches":[{"id":"demo","title":"India vs Australia","format":f"T{OVERS} demo","status":"live","teams":[{k:t[k] for k in ("code","name","flag")} for t in TEAMS],
                         "score":last["score"] if last else s,"lastSeq":last["seq"] if last else 0,"prediction":over_for_prediction(s),
-                        "oversPerInnings":OVERS,"aiMode":"llm" if ai.enabled else "rules","viewers":len(subscribers["demo"])}]}
+                        "oversPerInnings":OVERS,"aiMode":"llm" if ai.enabled else "rules","viewers":len(subscribers["demo"]),"pushEnabled":push.enabled}]}
 
 def ball_rows(since):
     return [json.loads(r["body"]) for r in db.execute("SELECT body FROM balls WHERE match_id='demo' AND seq>? ORDER BY seq",(since,))]
@@ -348,11 +440,25 @@ async def ws(websocket:WebSocket,matchId:str="demo",since:int=0):
         replay=ball_rows(max(0,since))
         subscribers["demo"].add(q)
     async def sender():
-        for b in replay: await websocket.send_json(b)
+        last_sent=max(0,since)
+        for b in replay:
+            await websocket.send_json(b)
+            last_sent=b["seq"]
         while True:
             event=await q.get()
             if event is None:
                 await websocket.close(code=1013);return
+            if event.get("type")=="ball":
+                # Snapshot may include a ball not yet dispatched from the outbox.
+                if event["seq"]<=last_sent:
+                    continue
+                if event["seq"]>last_sent+1:
+                    # Repair any unexpected gap from the durable ball table.
+                    for b in ball_rows(last_sent):
+                        if b["seq"]>=event["seq"]: break
+                        await websocket.send_json(b)
+                        last_sent=b["seq"]
+                last_sent=event["seq"]
             await websocket.send_json(event)
     async def receiver():
         while True:
@@ -371,14 +477,25 @@ async def ws(websocket:WebSocket,matchId:str="demo",since:int=0):
 async def prediction(match_id:str,body:Prediction,user=Depends(current_user)):
     valid_match(match_id)
     async with lock:
-        target=over_for_prediction(next_state())
-        if db.execute("SELECT 1 FROM balls WHERE match_id=? AND innings=? AND over=? LIMIT 1",(match_id,body.innings,body.over)).fetchone():
-            raise HTTPException(409,"Prediction locked: over has started")
-        if (body.innings,body.over)!=(target["innings"],target["over"]): raise HTTPException(409,"Predict the next available over")
-        try: db.execute("INSERT INTO predictions VALUES(?,?,?,?,?,NULL,NULL)",(match_id,body.innings,body.over,user["id"],body.bucket))
-        except sqlite3.IntegrityError: raise HTTPException(409,"Already predicted this over")
-        publish({"type":"leaderboard","leaderboard":leaderboard()})
+        with atomic():
+            target=over_for_prediction(next_state())
+            if db.execute("SELECT 1 FROM balls WHERE match_id=? AND innings=? AND over=? LIMIT 1",(match_id,body.innings,body.over)).fetchone():
+                raise HTTPException(409,"Prediction locked: over has started")
+            if (body.innings,body.over)!=(target["innings"],target["over"]): raise HTTPException(409,"Predict the next available over")
+            try: db.execute("INSERT INTO predictions VALUES(?,?,?,?,?,NULL,NULL)",(match_id,body.innings,body.over,user["id"],body.bucket))
+            except sqlite3.IntegrityError: raise HTTPException(409,"Already predicted this over")
+            gateway.append({"type":"leaderboard","leaderboard":leaderboard()})
+        gateway.committed()
         return {"status":"accepted",**body.model_dump()}
+
+@app.get("/api/matches/{match_id}/summary")
+async def latest_summary(match_id:str):
+    valid_match(match_id)
+    row=db.execute("SELECT body FROM balls WHERE match_id=? AND json_extract(body,'$.score.complete')=1 ORDER BY seq DESC LIMIT 1",(match_id,)).fetchone()
+    if not row:
+        return {"summary":None}
+    b=json.loads(row["body"])
+    return {"seq":b["seq"],"innings":b["innings"],"summary":b.get("summary"),"source":b.get("summarySource","rules")}
 
 @app.get("/api/matches/{match_id}/leaderboard")
 async def get_leaderboard(match_id:str):
@@ -397,16 +514,49 @@ async def chat(match_id:str,body:Chat,user=Depends(current_user)):
     if not message: raise HTTPException(422,"Empty message")
     now=time.time()
     async with lock:
-        db.execute("DELETE FROM chat_attempts WHERE created<=?",(now-10,))
-        count=db.execute("SELECT COUNT(*) FROM chat_attempts WHERE user_id=?",(user["id"],)).fetchone()[0]
-        if count>=5: raise HTTPException(429,"Maximum 5 messages per 10 seconds")
-        db.execute("INSERT INTO chat_attempts VALUES(?,?)",(user["id"],now))
+        with atomic():
+            db.execute("DELETE FROM chat_attempts WHERE created<=?",(now-10,))
+            count=db.execute("SELECT COUNT(*) FROM chat_attempts WHERE user_id=?",(user["id"],)).fetchone()[0]
+            if count>=5: raise HTTPException(429,"Maximum 5 messages per 10 seconds")
+            db.execute("INSERT INTO chat_attempts VALUES(?,?)",(user["id"],now))
     if not await ai.moderate(message): raise HTTPException(422,"Message blocked by moderation")
     async with lock:
-        cursor=db.execute("INSERT INTO chat(match_id,user_id,name,text,created) VALUES(?,?,?,?,?)",(match_id,user["id"],user["name"],message,now))
-        result={"type":"chat","id":cursor.lastrowid,"name":user["name"],"text":message,"created":now}
-        publish(result)
+        with atomic():
+            cursor=db.execute("INSERT INTO chat(match_id,user_id,name,text,created) VALUES(?,?,?,?,?)",(match_id,user["id"],user["name"],message,now))
+            result={"type":"chat","id":cursor.lastrowid,"name":user["name"],"text":message,"created":now}
+            gateway.append(result)
+        gateway.committed()
         return result
+
+@app.get("/api/push/key")
+async def push_key():
+    return {"enabled":push.enabled,"publicKey":push.public}
+
+@app.post("/api/push/subscribe")
+async def subscribe_push(body:PushSubscription,user=Depends(current_user)):
+    if not push.enabled: raise HTTPException(503,"Web Push is not configured")
+    if not valid_subscription(body.endpoint,body.keys.p256dh,body.keys.auth):
+        raise HTTPException(422,"Invalid browser push subscription")
+    async with lock:
+        with atomic():
+            # An endpoint identifies one browser, and may be re-associated on login.
+            db.execute("""INSERT INTO push_subscriptions(endpoint,user_id,p256dh,auth,created)
+                        VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,
+                        p256dh=excluded.p256dh,auth=excluded.auth,created=excluded.created""",
+                        (body.endpoint,user["id"],body.keys.p256dh,body.keys.auth,time.time()))
+    return {"status":"subscribed"}
+
+@app.post("/api/push/unsubscribe")
+async def unsubscribe_push(body:PushRemove,user=Depends(current_user)):
+    async with lock:
+        db.execute("DELETE FROM push_subscriptions WHERE endpoint=? AND user_id=?",(body.endpoint,user["id"]))
+    return {"status":"unsubscribed"}
+
+@app.get("/api/diagnostics")
+async def diagnostics(user=Depends(current_user)):
+    if user["role"]!="admin": raise HTTPException(403,"Admin only")
+    return {"instance":os.getenv("INSTANCE_ID","local"),"redisConfigured":bool(gateway.url),"redisConnected":gateway.connected,
+            "llmConfigured":ai.enabled,"pushEnabled":push.enabled,"eventCursor":gateway.cursor,"connectedClients":len(subscribers["demo"])}
 
 def verified_facts():
     b=last_ball()
