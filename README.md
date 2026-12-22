@@ -1,113 +1,173 @@
-# Krikbuzz Live
+# Krikbuzz Live · full-stack match centre
 
-An original, mobile-first real-time cricket match centre built for India AI Open Round 2. The always-live simulation uses match ID `demo`, two teams, configurable innings length, and one delivery every 2.7 seconds by default. It is synthetic cricket, not a real match feed.
+India AI Open Round 2 project. Original mobile-first simulated cricket demo, always-live match ID `demo`, ordered WebSocket delivery, JWT roles, over predictions, chat, grounded AI, PWA and wicket Web Push.
 
-## 1. Run on Windows (PowerShell)
+## Start here (Windows)
 
-Install Python 3.12 or 3.11. Extract the ZIP, open the extracted **krikbuzz-live** folder in VS Code, then open Terminal > New Terminal.
+1. Extract the latest ZIP. Open the **krikbuzz-live** folder in VS Code.
+2. In PowerShell:
 
 ```powershell
+Copy-Item .env.example .env
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-Copy-Item .env.example .env
-.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1
+.\.venv\Scripts\python.exe -m uvicorn main:app --port 8000 --workers 1
 ```
 
-Open http://127.0.0.1:8000 in Chrome. The match begins immediately. API documentation: http://127.0.0.1:8000/docs. A browser does not need an account to watch or ask the match. Sign up with any valid unique email and an 8+ character password to predict or post chat.
+Open **http://localhost:8000**. The simulator runs without a user session. API docs: http://localhost:8000/docs.
 
-Linux/macOS: run `python3 -m venv .venv`, `source .venv/bin/activate`, `pip install -r requirements.txt`, `cp .env.example .env`, then `uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1`.
+For full local scaling, if Docker Desktop is running:
 
-## 2. Enable the actual LLM and admin
+```powershell
+Copy-Item .env.example .env  # only if .env doesn't already exist
+docker compose up --build -d
+docker compose ps
+```
 
-Edit **.env** (never commit this file).
+Open http://localhost:8000 (Nginx). Two independent backends listen at http://localhost:8001 and http://localhost:8002, with shared durable storage, Redis Pub/Sub and a single logically sequenced simulator. Do not run a separate Uvicorn server on port 8000 at the same time.
 
-- Set `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL` to your OpenAI-compatible provider's actual key, endpoint and available model. The example intends Groq; use the correct model from your provider. No key is included.
-- Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` (8+ characters; preferably a unique long password). Restart. Admin is provisioned on first startup; normal signup can never create an admin.
-- Generate a strong production secret: `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Put the generated value in `JWT_SECRET` (at least 32 characters). Without an explicit key the local app generates and persists a random secret in the database.
-- Set `OVERS_PER_INNINGS=20` **before creating a fresh database** for a T20-length simulation, or leave the shorter T5 demo. Keep `BALL_INTERVAL` at or below 3.
+## Configure secrets and AI
 
-The app works without a provider key in explicit **rules mode**: deterministic factual commentary, exact match-stat answers, basic regex moderation. With a valid key, the model selects a factual ball-commentary line asynchronously, verifies the supported Q&A answer category, and moderates chat. LLM input is constrained to the supplied ball data / verified answer candidates. No model-generated numeric value is trusted. Configured moderation fails closed on invalid or unavailable AI output.
+Edit the **.env** file locally. Never commit it or paste a key into chat.
 
-## 3. Test the contract
+| Variable | Purpose |
+|---|---|
+| JWT_SECRET | Generate a unique 32+ character secret; `python -c "import secrets;print(secrets.token_urlsafe(48))"` |
+| ADMIN_EMAIL, ADMIN_PASSWORD | Optional reserved admin account; 8+ character strong password |
+| LLM_BASE_URL | OpenAI-compatible endpoint (example: `https://api.groq.com/openai/v1`) |
+| LLM_API_KEY | Your own provider key |
+| LLM_MODEL | A model your chosen provider currently offers |
+| VAPID_SUBJECT | Your administrative contact (e.g. `mailto:your-admin-email@example.com`), used for Web Push |
+| BALL_INTERVAL | 2.7 seconds default; capped at 2.85 for the simulator |
+| OVERS_PER_INNINGS | 5 by default; choose 20 before starting a fresh database if desired |
+| REDIS_URL | Optional for a single instance; Docker Compose supplies it automatically |
+
+No live provider key is bundled. Without an LLM key, the system transparently uses factual rules-based commentary/summary, deterministic Q&A and basic abuse filtering. With a key, background AI workers select a grounded ball commentary and a three-highlight summary, plus model-backed moderation and answer category selection. Model output is constrained to verified precomputed facts; no arbitrary model-generated numeric strings are trusted. Configured chat moderation fails closed if the provider becomes unavailable.
+
+AI is called for each delivery, so a continuously running demo consumes API quota; verify your provider's budget/rate limit before leaving it running. Configure a free/low-cost model or choose a provider suitable for the competition. Push is disabled unless a VAPID subject and pywebpush are available. VAPID key pair is generated once and retained in the database.
+
+After editing .env restart the service: `docker compose up -d --force-recreate api-a api-b gateway` or restart the local Uvicorn command. Admin signup is blocked; the startup process provisions admin from env. A fan signs up using email/name/password.
+
+## Web Push and PWA
+
+On HTTPS (or localhost) in a compatible browser, sign in and press **Wicket alerts**. Grant permission. When the server is configured, it registers a persistent browser subscription and uses Web Push (not merely an on-page toast), even when the match tab is closed. Press the button again to unsubscribe. Platform support depends on browser, OS, notification permissions and the push service. If background push is not configured, the UI clearly labels in-app alerts instead.
+
+PWA service worker caches static assets, while localStorage retains the last scorecard and recent deliveries for offline viewing. Voice Ask uses browser speech recognition when supported.
+
+## Tests
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-The tests start a separate real Uvicorn server with a temporary SQLite database and isolated admin credentials. They check HTTP auth and role enforcement, chat limits and moderation, Q&A refusal, prediction duplicates and locking, legal balls and extras, ordered WebSocket replay, and broadcast to 50 simultaneously connected clients. No provider key is used in these tests.
-
-Latest local run: 8 tests passed. Maximum measured latency across 50 local clients, from the admin HTTP request to receipt of the same delivery: **22.3 ms**. This is a local benchmark, not a guarantee for Internet clients or evidence of 100,000-fan capacity.
-
-## 4. Deploy a public backend (needed for competition tests)
-
-The frontend is served by the same FastAPI app, so only one service needs deploying. The included Dockerfile runs the API and simulator continuously. On a Linux container hosting service (e.g. a service with a Docker deployment and persistent volume):
-
-1. Push the extracted project to a **new** Git repository. Do not commit the .env or data directory.
-2. Create a web service from the repository's Dockerfile. Configure the platform's PORT variable if required (default 8000).
-3. Add JWT_SECRET, ADMIN_EMAIL, ADMIN_PASSWORD, LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, BALL_INTERVAL and OVERS_PER_INNINGS as protected environment variables.
-4. Attach a persistent volume at `/data` and set `DB_PATH=/data/krikbuzz.sqlite`. Use one process / one replica until a shared database and distributed fan-out are implemented. Disable any service sleep/idle timeout so the demo stays running.
-5. Visit the service's HTTPS URL and confirm `/api/health` returns `{"status":"ok"}`. Verify the browser WebSocket shows connected, and repeat the 50-client test against your public deployment (adjust URLs and credentials in the test harness).
-6. Submit the actual **server URL**, not the browser-only UI preview.
-
-Example Docker commands for a local run:
-```bash
-docker build -t krikbuzz-live .
-docker run --rm -p 8000:8000 --env-file .env -e DB_PATH=/data/krikbuzz.sqlite -v krikbuzz-data:/data krikbuzz-live
+Docker Redis integration:
+```powershell
+docker compose exec -e TEST_REDIS_URL=redis://redis:6379/0 api-a python -m unittest discover -s tests -v
 ```
 
-## 5. Architecture
+The two-instance test uses real Redis when TEST_REDIS_URL is set and requires both gateway diagnostics to report connected. It otherwise tests the durable polling fallback. The GitHub Actions workflow starts an actual Redis service and runs all tests (workflow is included, not yet executed on GitHub). AI tests use a local mock provider; notification tests use a mock sender.
+
+Latest environment result: **15 tests passed**, 50-client local broadcast 23.9 ms max, two independent gateway processes on shared SQLite 54.5 ms max (durable fallback, no real Redis process). No provider credential, Docker or Redis daemon was available in the development environment.
+
+To test the real deployed server with 50 simultaneous passive fans, no admin credentials required:
+```powershell
+.\.venv\Scripts\python.exe scripts/check_live.py https://YOUR-LIVE-BACKEND
+```
+
+This test checks same-ball fan-out and reconnect replay, using synchronized server/client clocks for latency.
+
+## Public deployment
+
+**The existing ChatGPT Site is a browser-only interactive UI preview, not the Python API server. Do not submit it as the live backend link.**
+
+Pick a host that supports always-running Docker, HTTPS/WebSockets and persistent storage. Cloud service accounts, billing/plan approval if necessary, and a real LLM key must be supplied by the user. The repository includes a Dockerfile, Railway configuration and single-host two-instance Docker Compose topology.
+
+### Option A — Railway or similar PaaS (single app instance)
+
+1. Extract the ZIP; clone the bundled Git history if you want the included commits (see below). Create a new GitHub repository and push it. Keep it private until the contest's sharing requirements are clear.
+2. Create a Docker web service from the repository; health path `/api/health`, container port environment `PORT`. A Railway config is included.
+3. Attach a persistent volume at `/data`; set `DB_PATH=/data/krikbuzz.sqlite`. Configure JWT_SECRET, ADMIN_EMAIL, ADMIN_PASSWORD, LLM_API_KEY, LLM_BASE_URL, LLM_MODEL and VAPID_SUBJECT in the host's secret manager.
+4. Generate a public HTTPS URL. Ensure no sleeping/idle suspension. Use one replica with the attached SQLite volume.
+5. Open the public site, sign up, inspect the live score, test a prediction, chat, ask and notifications. Run the public load/replay script. Submit that verified URL and Git repository.
+
+### Option B — one always-on VM or server (two instances, recommended for demonstrating G1)
+
+Clone source, configure .env, run `docker compose up --build -d`. Terminate HTTPS at a trusted reverse proxy or managed ingress forwarding WebSocket traffic to port 8000. Keep Redis and the database volume private. Do not put SQLite WAL on a remote filesystem or distribute across different hosts. Use the two direct local ports only for diagnostics/test. Check real Redis health with `docker compose exec redis redis-cli ping`. Verify both replicas with admin-authenticated `GET /api/diagnostics`.
+
+At 100,000 fans, migrate to PostgreSQL or similar shared database, distributed writer/transaction coordination and a durable streaming event log across hosts. This implementation demonstrates two replicas sharing one disk on one VM, not a multi-region production deployment.
+
+## Git history and submission
+
+The outer ZIP includes `Krikbuzz_Live.git.bundle`, a normal Git bundle with meaningful commits of the actual project.
+
+To preserve the history:
+```powershell
+cd <folder-containing-extracted-bundle>
+git clone Krikbuzz_Live.git.bundle krikbuzz-submission
+cd krikbuzz-submission
+git log --oneline
+git remote remove origin
+git remote add origin https://github.com/YOUR-USERNAME/YOUR-REPO.git
+git push -u origin main
+```
+
+Create your GitHub repo first. Do not commit .env, the database, private VAPID key or access tokens. If the host/network requires authentication, use its official secure login flow. The repository has not been pushed to your GitHub account yet.
+
+## Architecture
 
 ```text
-Browser ───── REST (FastAPI) ───────── SQLite (WAL, durable)
-   │                    │                     ▲
-   │                    ├─ auth/predictions/chat/ask
-   │                    │                     │
-   └────── WebSocket hub ◀──── commit ◀──── simulator (2.7s)
+    Fan browsers / mobile PWA
+              │ HTTP + WebSockets
+         Nginx gateway
+         ┌────┴────┐
+      API A      API B ── Redis Pub/Sub wake signals
+         │        │           │
+         └────┬───┴───────────┘
+   Shared SQLite WAL (one host)
+   users | balls | predictions | chat | event_log
                  │
-                 └── background LLM commentary enrichment
+      leased background AI jobs
+           ├─ LLM selects verified commentary/summary
+           └─ wicket Web Push (asynchronous)
 ```
 
-- `main.py`: REST, auth, schema, simulator, cricket rules, prediction scoring, replay and WebSocket hub.
-- `ai.py`: bounded LLM categorical selection, grounding and moderation; deterministic fallback.
-- `frontend/`: responsive vanilla JavaScript dashboard, service worker, web manifest, offline score snapshot, browser voice Ask, on-page wicket notifications when permission is granted.
-- `tests/`: unit and live contract/load tests.
-- `Dockerfile`: single-worker runnable image.
+### Why missed balls cannot disappear
 
-SQLite was chosen over PostgreSQL for easy local setup and durable single-process operation. Vanilla JS avoids a frontend package build and is straightforward to explain.
+A delivery is committed with a monotonically increasing sequence, score snapshot, prediction scoring and outbox event in one transaction. Each gateway tails the durable outbox in event-ID order. Redis is a wake-up signal; if Pub/Sub loses a message, a periodic 150 ms poll repairs the gap. The WebSocket reads the persisted sequence snapshot and registers its live queue under the same local lock. The sender only forwards sequence numbers greater than last sent, so replay precedes live balls without duplicates. Slow clients are disconnected and rejoin with `since`.
 
-## 6. Contract
+### Why there are no double predictions or duplicate simulator balls
 
-All write endpoints for predictions/chat/simulation require Bearer token; simulation additionally requires admin. Ask, public replay, matches, leaderboard and WebSocket are readable by fans without logging in.
+Every read/check/write is inside a SQLite BEGIN IMMEDIATE transaction, serializing across replicas. A unique composite key ensures one prediction per user/innings/over. The first delivery including extras locks the over. Each simulator checks the last committed timestamp under the same writer lock, so only one process wins the next automatic ball. The next over's runs determine 10/3/0 points. An incomplete final over is scored on its actual runs and unstarted predictions are cancelled.
 
-| Method | Path | Request |
-| --- | --- | --- |
-| GET | /api/health | |
-| POST | /api/auth/signup | email, password, name |
-| POST | /api/auth/login | email, password |
-| GET | /api/matches | |
-| GET | /api/matches/demo/balls?since=0 | all deliveries after seq |
-| WS | /ws?matchId=demo&since=0 | ordered replay then live events |
-| POST | /api/matches/demo/predictions | innings, over, bucket |
-| GET | /api/matches/demo/leaderboard | |
-| GET | /api/matches/demo/chat | latest messages |
-| POST | /api/matches/demo/chat | text |
-| POST | /api/matches/demo/ask | question |
-| POST | /api/matches/demo/simulate | optional runs (0–6), wicket, extra (wide/no-ball) |
+### How we ground AI
 
-Over numbers in API are zero-based; UI displays one-based over number. Innings are monotonically increasing across demo cycles to avoid prediction collisions. Legal-ball count (not delivery seq) determines over position. The bowling team alternates, and the second innings has a chase target. An innings ends after the selected legal overs, ten wickets, or a successful chase; the next tick begins the next innings. A partial final over scores its actual runs; unstarted predictions for an ended innings are cancelled.
+The model receives actual ball data and verified candidate sentences. It can choose a valid key or refuse; it cannot supply a fabricated statistic. A durable job is leased by one of the workers, outside the feed path. Ball and summary patches use their original sequence; no fake ball is emitted. Q&A is backed by exact persisted scorecard facts and rejects unsupported questions. The LLM can moderate user messages; invalid output fails closed. If quota is exhausted, normal ball delivery is unaffected and the deterministic commentary remains.
 
-## 7. Walkthrough answers
+### What happens at 100,000 fans
 
-**How does a reconnecting fan catch up?** Each committed ball has an increasing integer sequence. The client retains the last received seq. On reconnect, it sends that seq. The server holds a single match lock while reading every persisted ball after that seq and registering a client queue. A concurrent delivery must commit either before the snapshot (included in replay) or after registration (queued for live delivery). The sender sends replay first, then drains the queue, avoiding a replay/live gap. A slow client whose bounded queue fills disconnects and replays rather than silently dropping a ball.
+Open sockets, memory for per-fan queues, outbound bandwidth and single-host database contention are the likely bottlenecks. Replace SQLite with shared PostgreSQL, place multiple horizontally scaled WebSocket gateways behind a load balancer, elect one writer, use Redis Streams or a distributed durable event log, and apply backpressure/sharding. Measure p95/p99 fan-out and reconnect latency, backlog, database lock time, provider quota, and moderation errors. Do not claim the local 50-client result proves 100,000 concurrent fans.
 
-**How do you stop AI inventing stats?** Stored deliveries update server-owned score snapshots. Server computes stats deterministically. For supported questions it builds a verified answer string; an optional model can choose a known category or refuse, but cannot introduce a number. Unsupported prompts return a refusal. Ball commentary uses factual templates derived only from the stored ball; the model selects a valid alternative asynchronously. Background commentary cannot hold up scoreboard fan-out.
+## Contract
 
-**What breaks first at 100,000 fans?** A single process's WebSocket sockets, per-client queues, outbound bandwidth and memory will hit limits, then SQLite write contention or replay pressure. At 100,000 users, move match state to PostgreSQL, use a single elected match writer and monotonic per-match sequence, a durable event log/outbox, Redis Streams or Pub/Sub notifications, horizontally scaled WebSocket gateways, backpressure and reconnect jitter. Each gateway must repair Pub/Sub gaps from durable storage. Add metrics, load tests, CDN/static hosting, connection throttling and TLS. Do not just start multiple Uvicorn workers now: in-memory locks/hubs and the simulator would be duplicated.
+The required endpoints and WebSocket path are unchanged. Extra endpoints:
+- GET /api/matches/demo/summary
+- GET /api/push/key, POST /api/push/subscribe and /api/push/unsubscribe
+- GET /api/diagnostics (admin only)
 
-## 8. Scope and known limitations
+Over index zero-based in API, one-based in UI; innings number increases across loops to avoid collisions. Cricket simulation simplifies wides/no-balls to one extra, legal deliveries determine overs and run rate, chase ends when target reached. Fan prediction/chat and admin simulate require Bearer JWT.
 
-- Core REST server, websocket, prediction/chat logic and local tests are present. Public full-stack deployment and third-party LLM calls have not been verified; use your hosting account and API key before submission.
-- Redis multi-instance scaling (G1) is an architectural extension, not implemented. Innings summary has three factual highlights, generated deterministically rather than by an LLM. The local browser-only preview uses its own simulator and local data, never shares the server's database or WebSocket. It is not a competition endpoint.
-- Offline cached scorecard and browser speech input are provided. Wicket alerts are notifications while the app is open, not closed-app Web Push. Browser support and permissions vary.
-- SQLite stores every ball indefinitely as required for replay; in production, plan archive/partitioning, authentication hardening and moderation monitoring. The simulation is a simplified cricket model (wides/no-balls are one extra, no free-hit/bowler rotation restrictions).
-- Every real user's chat and prediction is server stored. Browser preview data stays local. The model can select only constrained commentary/answer candidates, so conversational coverage is intentionally limited.
+## Files
+
+- main.py: FastAPI, schema, auth, simulator, match statistics, predictions, fan chat, WebSocket.
+- realtime.py: Redis Pub/Sub and durable outbox dispatch.
+- ai.py: grounded AI selection and moderation.
+- notifications.py: Web Push subscription validation, VAPID, sending, cleanup.
+- frontend/: responsive application, PWA, voice and push.
+- tests/: HTTP/WebSocket, scoring, AI/push mocks and distributed tests.
+- compose.yaml and deploy/nginx.conf: two replicas and Redis.
+- scripts/check_live.py: real deployment load/reconnect acceptance check.
+- SUBMISSION_CHECKLIST.md: what to verify before Round 2.
+
+## Known limits / honest readiness
+
+All requested features now have implementation code. Third-party LLM responses and actual browser push delivery must still be verified with real credentials on the target host. Real Redis integration and Docker image execution require a Docker/Redis environment; the local cross-instance fallback and mock-provider tests passed. The public hosted Python backend, GitHub push and contest submission are still pending user account access. This is a competition demo, not a security-audited production sports platform. Use a verified public URL and real provider before claiming end-to-end completion.

@@ -11,7 +11,7 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         cls.temp=tempfile.TemporaryDirectory()
         sock=socket.socket();sock.bind(('127.0.0.1',0));cls.port=sock.getsockname()[1];sock.close()
         cls.base=f'http://127.0.0.1:{cls.port}';cls.ws=f'ws://127.0.0.1:{cls.port}/ws?matchId=demo&since='
-        env={**os.environ,'DB_PATH':cls.temp.name+'/test.sqlite','JWT_SECRET':'test-secret-'+'x'*40,'ADMIN_EMAIL':'admin@example.test','ADMIN_PASSWORD':'ExampleAdmin123!','BALL_INTERVAL':'2.7','OVERS_PER_INNINGS':'5','LLM_API_KEY':''}
+        env={**os.environ,'DB_PATH':cls.temp.name+'/test.sqlite','JWT_SECRET':'test-secret-'+'x'*40,'ADMIN_EMAIL':'admin@example.test','ADMIN_PASSWORD':'ExampleAdmin123!','BALL_INTERVAL':'2.7','OVERS_PER_INNINGS':'5','LLM_API_KEY':'','REDIS_URL':'','VAPID_SUBJECT':''}
         cls.proc=subprocess.Popen([sys.executable,'-m','uvicorn','main:app','--host','127.0.0.1','--port',str(cls.port)],cwd=ROOT,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
         for _ in range(100):
             try:
