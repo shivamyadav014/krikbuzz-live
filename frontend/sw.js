@@ -1,5 +1,5 @@
-const CACHE = 'krikbuzz-v2';
-const ASSETS = ['/', '/style.css', '/app.js', '/config.js', '/manifest.webmanifest','/icon.png','/icon512.png'];
+const CACHE = 'krikbuzz-v2-flags';
+const ASSETS = ['/', '/style.css', '/app.js', '/config.js', '/manifest.webmanifest','/icon.png','/icon512.png','/flag-in.png','/flag-au.png'];
 self.addEventListener('install', e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS)));self.skipWaiting()});
 self.addEventListener('activate', e=>{e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))));self.clients.claim()});
 self.addEventListener('fetch', e=>{

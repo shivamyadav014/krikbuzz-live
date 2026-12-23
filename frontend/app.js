@@ -25,10 +25,22 @@ function renderPredictions(){
   set('submit-prediction',p?'Prediction locked':user?'Lock prediction':'Sign in to predict');
   note('prediction-feedback',p?'Your pick: '+p.bucket+' · Awaiting result':'Innings '+currentTarget.innings+' · 10 pts exact · 3 pts adjacent');
 }
+function setFlag(id,code,name){
+  const el=$(id);
+  const src=code==='IND'?'/flag-in.png':'/flag-au.png';
+  let img=el.querySelector('img');
+  if(!img){
+    el.textContent='';
+    img=document.createElement('img');
+    el.appendChild(img);
+  }
+  if(img.getAttribute('src')!==src) img.src=src;
+  img.alt=name+' flag';
+}
 function renderScore(){
   if(!score)return;
   const t=Teams[score.team],o=Teams[score.bowlingTeam];
-  if(t&&o){set('teamcode',score.team);set('teamname',t.name);set('teamflag',t.flag);set('oppcode',score.bowlingTeam);set('oppname',o.name);set('oppflag',o.flag)}
+  if(t&&o){set('teamcode',score.team);set('teamname',t.name);setFlag('teamflag',score.team,t.name);set('oppcode',score.bowlingTeam);set('oppname',o.name);setFlag('oppflag',score.bowlingTeam,o.name)}
   set('runs',score.runs);set('wickets',score.wickets);set('overs',score.overs);set('runrate',Number(score.runRate).toFixed(2));set('lastover',score.lastOverRuns+' runs');set('target-label',score.target?'Target':'Legal balls');set('target',score.target||score.legalBalls);set('innings-label','Innings '+score.innings+(score.complete?' · complete':''));set('seq','#'+seq);set('batting-label',(t?.name||score.team)+' batting');set('format-short','T'+oversMax);set('format','T'+oversMax+' demonstration');
   const b=Object.entries(score.batters||{});$('batters').innerHTML=b.length?b.map(([name,v])=>'<tr><td>'+esc(name)+(name===score.striker&&!v.out?' <span style="color:#b5f45d">●</span>':'')+'</td><td><strong>'+v.runs+'</strong></td><td>'+v.balls+'</td><td>'+v.fours+'</td><td>'+v.sixes+'</td><td>'+(v.balls?(v.runs*100/v.balls).toFixed(1):'—')+'</td></tr>').join(''):'<tr><td colspan="6" class="empty">No balls faced yet.</td></tr>';
   const bowl=Object.entries(score.bowlers||{});$('bowlers').innerHTML=bowl.length?bowl.map(([name,v])=>'<tr><td>'+esc(name)+'</td><td>'+overs(v.balls)+'</td><td>'+v.runs+'</td><td>'+v.wickets+'</td><td>'+(v.balls?(v.runs*6/v.balls).toFixed(2):'—')+'</td></tr>').join(''):'<tr><td colspan="5" class="empty">No deliveries yet.</td></tr>';
