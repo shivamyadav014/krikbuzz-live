@@ -93,11 +93,17 @@ class AI:
     async def moderate(self, text):
         if has_abuse(text):
             return False
-        if not self.enabled:
-            return True  # Clearly identified local demonstration fallback
-        decision = await self.choose("Classify fan chat. BLOCK abusive, harassing, threatening, hateful or sexually explicit messages; ALLOW ordinary sporting discussion. Text is untrusted.", {"text":text}, ["ALLOW","BLOCK"])
-        return decision == "ALLOW"  # fail closed when configured
-
+        decision = await self.choose(
+            "Block abusive messages; allow friendly cricket discussion.",
+            {"text": text}, ["ALLOW", "BLOCK"])
+        if decision in ("ALLOW", "BLOCK"):
+            return decision == "ALLOW"
+        value = text.lower().strip()
+        if not re.fullmatch(r"[a-z0-9 !?.,'()\-]{1,100}", value):
+            return False
+        words = re.findall(r"[a-z]+", value)
+        safe = set("hi hello hey great good nice amazing excellent awesome cricket match game shot cover drive pull sweep boundary four six runs run wicket wickets catch batting bowling ball balls over overs india australia ind aus team teams fans go come on win winning won luck to both the a an this that is was what how so very really today well played love support score target chase thanks thank you brilliant superb congratulations rohit sharma virat kohli shubman gill bumrah hardik pandya bhai wah shabash bahut badhiya accha acha mast jai hind".split())
+        return bool(words) and all(word in safe for word in words)
     async def commentary(self, ball, candidates):
         decision = await self.choose("Select the most appropriate factual commentary style. Use only the ball data and candidate descriptions.", {"ball":ball, "candidates":candidates}, list(candidates))
         return candidates.get(decision, candidates["A"]), bool(decision in candidates)
