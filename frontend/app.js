@@ -175,6 +175,7 @@ function alertState(mode){
   $('alerts').setAttribute('aria-pressed',String(alertOn));$('test-alert').hidden=!pushSubscribed;
 }
 async function showForegroundWicket(b){
+  bonusStatus('WICKET! '+b.batter+' is out. '+b.commentary);
   if(!('Notification'in window)||Notification.permission!=='granted')return;
   const title='Wicket! '+b.batter+' is out',options={body:b.commentary,icon:'/icon.png',tag:'krikbuzz-wicket-'+b.seq};
   try{
@@ -221,7 +222,15 @@ $('alerts').onclick=async()=>{
       }
     }
     alertState('foreground');bonusStatus('In-app wicket alerts enabled while this tab is open.');
-  }catch(e){alertState('off');bonusStatus('Could not enable background notifications: '+e.message)}
+  }catch(e){
+  if(Notification.permission==='granted'){
+    alertState('foreground');
+    bonusStatus('Background push unavailable. In-app wicket alerts enabled.');
+  }else{
+    alertState('off');
+    bonusStatus('Notification permission required.');
+  }
+}
   finally{button.disabled=false}
 };
 $('test-alert').onclick=async()=>{
