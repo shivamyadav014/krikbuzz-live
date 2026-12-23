@@ -1,24 +1,45 @@
-const CACHE = 'krikbuzz-v2-flags';
-const ASSETS = ['/', '/style.css', '/app.js', '/config.js', '/manifest.webmanifest','/icon.png','/icon512.png','/flag-in.png','/flag-au.png'];
-self.addEventListener('install', e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS)));self.skipWaiting()});
-self.addEventListener('activate', e=>{e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))));self.clients.claim()});
-self.addEventListener('fetch', e=>{
-  const u=new URL(e.request.url);
-  if(e.request.method!=='GET'||u.origin!==location.origin||u.pathname.startsWith('/api/')||u.pathname==='/ws')return;
-  if(!ASSETS.includes(u.pathname)&&e.request.mode!=='navigate')return;
-  e.respondWith(fetch(e.request).then(res=>{if(res.ok){const copy=res.clone();caches.open(CACHE).then(c=>c.put(e.request,copy))}return res}).catch(async()=>await caches.match(e.request)||(e.request.mode==='navigate'?await caches.match('/'):Response.error())));
+const CACHE='krikbuzz-v5';
+const ASSETS=['/','/style.css','/app.js','/config.js','/manifest.webmanifest','/icon.png','/icon512.png','/flag-in.png','/flag-au.png'];
+self.addEventListener('install',e=>{
+  e.waitUntil((async()=>{const cache=await caches.open(CACHE);await cache.addAll(ASSETS);await self.skipWaiting()})());
 });
-// Browser Push service invokes this even when the match tab is closed.
+self.addEventListener('activate',e=>{
+  e.waitUntil((async()=>{const keys=await caches.keys();await Promise.all(keys.filter(k=>k.startsWith('krikbuzz-')&&k!==CACHE).map(k=>caches.delete(k)));await self.clients.claim()})());
+});
+self.addEventListener('fetch',e=>{
+  const url=new URL(e.request.url),navigation=e.request.mode==='navigate';
+  // Never cache authenticated API responses, writes or WebSocket traffic.
+  if(e.request.method!=='GET'||url.origin!==self.location.origin||url.pathname.startsWith('/api/')||url.pathname==='/ws')return;
+  if(!navigation&&!ASSETS.includes(url.pathname))return;
+  e.respondWith((async()=>{
+    const cache=await caches.open(CACHE);
+    const path=navigation?'/':url.pathname;
+    // Keep shell and scripts from the same version. A new service-worker version
+    // atomically precaches the updated shell. API and match data remain live.
+    const saved=await cache.match(path);
+    if(saved)return saved;
+    try{
+      const response=await fetch(e.request);
+      if(response.ok)await cache.put(path,response.clone());
+      return response;
+    }catch{return Response.error()}
+  })());
+});
+// A push event is handled even when the match tab is closed.
 self.addEventListener('push',e=>{
   let p;
-  try{p=e.data.json()}catch{p={title:'Krikbuzz Live',body:'Match update',url:'/'}}
-  e.waitUntil(self.registration.showNotification(String(p.title||'Wicket!'),{body:String(p.body||''),icon:'/icon.png',badge:'/icon.png',tag:'krikbuzz-wicket-'+String(p.seq||Date.now()),data:{url:'/#match'}}));
+  try{p=e.data.json()}catch{p={title:'Krikbuzz Live',body:'Match update'}}
+  if(!p||typeof p!=='object')p={};
+  const tag=p.tag==='krikbuzz-test'?'krikbuzz-test':'krikbuzz-wicket-'+String(p.seq||Date.now());
+  e.waitUntil(self.registration.showNotification(String(p.title||'Krikbuzz Live'),{
+    body:String(p.body||''),icon:'/icon.png',badge:'/icon.png',tag,data:{url:'/#match'}
+  }));
 });
 self.addEventListener('notificationclick',e=>{
   e.notification.close();
   e.waitUntil((async()=>{
-    const windows=await clients.matchAll({type:'window',includeUncontrolled:true});
+    const windows=await self.clients.matchAll({type:'window',includeUncontrolled:true});
     for(const client of windows){if(new URL(client.url).origin===self.location.origin){await client.focus();return}}
-    await clients.openWindow('/#match');
+    await self.clients.openWindow('/#match');
   })());
 });

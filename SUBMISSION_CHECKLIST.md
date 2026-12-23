@@ -6,18 +6,22 @@
 - [x] M3: WebSocket fan-out, durable replay, gap repair
 - [x] M4: over locking, unique predictions, live leaderboard
 - [x] M5: chat, shared rate limit, AI/provider moderation boundary
-- [x] M6: LLM commentary, grounded Q&A, refusal and fallback
+- [x] M6 implementation: grounded AI commentary, Q&A and refusal; free mode uses transparently labeled cached styles, not guaranteed fresh LLM calls for every ball
 - [x] M7: mobile UI, basic states, keyboard/ARIA, error handling
 - [x] G1: two instances + Redis wake-up + shared durable log (one host)
 - [x] G2: AI-selected three fact-checked innings highlights
-- [x] Bonus code: Web Push wickets, PWA offline scorecard, voice Ask
+- [x] Bonus code: Web Push wickets + test alert, installable PWA + timestamped offline scorecard, voice Ask + permission/listening states
 - [x] Local tests, docs, meaningful Git history and deployment files
 
 ## Must verify before actual submission
-- [x] Configure LLM API key/model; verify live commentary and supported Q&A. Normal chat accepted.
-- [ ] Reverify unsupported-question refusal after deploying this guardrail patch; verify abusive chat rejection and sustained AI quota on live host.
+- [x] Earlier live LLM commentary and Q&A worked; later audit found rules-only commentary and normal chat rejected during provider failure.
+- [ ] Deploy quota-aware patch; verify `aiStatus`, cache warming, chat success, abusive chat rejection, and sustained AI provider availability (free-mode limits apply).
+- [x] Live unsupported historical-question refusal verified after grounding revision.
 - [x] Set VAPID_SUBJECT, verified enabled public push key endpoint.
-- [ ] Receive a background wicket notification while the tab is closed.
+- [ ] Deploy bonus patch; confirm Test alert and receive a real background wicket notification while the tab is closed.
+- [ ] Install/reload PWA offline, verify SAVED scorecard and reconnect.
+- [ ] Allow microphone, ask a match question aloud and verify the grounded answer.
+- [x] Automated mock UI/service-worker and push contract checks.
 - [x] Redis-backed two-instance tests configured and previous revision passed GitHub Actions.
 - [ ] Demonstrate Docker Compose Redis-connected diagnostics if desired; live Railway topology is single instance.
 - [x] Push Git bundle history to your owned GitHub repository (never commit secrets).

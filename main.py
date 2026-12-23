@@ -47,7 +47,9 @@ CREATE TABLE IF NOT EXISTS chat_attempts(user_id TEXT NOT NULL,created REAL NOT 
 CREATE INDEX IF NOT EXISTS chat_attempts_user_time ON chat_attempts(user_id,created);
 CREATE TABLE IF NOT EXISTS event_log(id INTEGER PRIMARY KEY AUTOINCREMENT,body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ai_jobs(seq INTEGER PRIMARY KEY REFERENCES balls(seq),lease_until REAL NOT NULL DEFAULT 0,lease_token TEXT,done INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS ai_style_cache(style_key TEXT PRIMARY KEY,choice TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push_subscriptions(endpoint TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),p256dh TEXT NOT NULL,auth TEXT NOT NULL,created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS push_test_attempts(user_id TEXT PRIMARY KEY REFERENCES users(id),created REAL NOT NULL);
 """)
 def get_secret():
     configured = os.getenv("JWT_SECRET", "").strip()
@@ -218,7 +220,7 @@ async def enrich(seq, lease_token):
 
 async def ai_worker():
     while True:
-        if not ai.enabled:
+        if not ai.available:
             await asyncio.sleep(1)
             continue
         claimed=None
@@ -292,6 +294,100 @@ def summary_options(s):
     return {"A":base, "B":[base[0],base[1],f"The innings included {boundaries} fours and {sixes} sixes."],
             "C":[base[0],f"The final run rate was {s['runRate']:.2f} runs per over.",base[2]]}
 
+def style_key(ball, kind):
+    if kind=="commentary":
+        # Same outcome facts, different player names: render the current ball.
+        return "v1:ball:"+json.dumps([ball["runs"],ball["wicket"],ball["extra"],ball["legal"]],separators=(",",":"))
+    score=ball["score"]
+    boundaries=sum(x["fours"]+x["sixes"] for x in score["batters"].values())
+    return "v1:summary:"+str(int(score["wickets"]>0))+str(int(boundaries>0))+str(int(score["runRate"]>=8))
+
+def style_options(ball,kind):
+    return candidates(ball) if kind=="commentary" else summary_options(ball["score"])
+
+def cached_styles():
+    return {row["style_key"]:row["choice"] for row in db.execute("SELECT style_key,choice FROM ai_style_cache")}
+
+def use_cached_style(ball,kind,styles,source="llm-cache"):
+    options=style_options(ball,kind)
+    choice=styles.get(style_key(ball,kind))
+    if choice not in options:
+        return False
+    ball[kind]=options[choice]
+    ball[kind+"Source"]=source
+    return True
+
+async def free_ai_tick():
+    """One quota-aware batch for missing, reusable styles.
+    Always select from actual stored ball/innings facts, outside the feed lock.
+    The cache and a cross-process warming lease survive process restarts.
+    """
+    representatives={}
+    lease=None
+    async with lock:
+        styles=cached_styles()
+        recent=[json.loads(row["body"]) for row in db.execute("SELECT body FROM balls WHERE match_id='demo' ORDER BY seq DESC LIMIT 160")]
+        for ball in recent:
+            for kind in (("commentary","summary") if ball["score"]["complete"] else ("commentary",)):
+                key=style_key(ball,kind)
+                if key not in styles and key not in representatives:
+                    representatives[key]=(ball,kind)
+        if representatives and ai.available:
+            with atomic():
+                row=db.execute("SELECT value FROM settings WHERE key='ai_cache_lease'").fetchone()
+                if not row or float(row["value"].split(":")[0])<=time.time():
+                    lease=str(time.time()+45)+":"+secrets.token_hex(8)
+                    db.execute("INSERT OR REPLACE INTO settings VALUES('ai_cache_lease',?)",(lease,))
+    choices={}
+    if lease:
+        entries=[{"id":key,"facts":ball["score"] if kind=="summary" else
+                  {k:ball[k] for k in ("runs","wicket","extra","legal","batter","bowler","outcome")},
+                  "choices":style_options(ball,kind)} for key,(ball,kind) in representatives.items()]
+        choices=await ai.choose_many(entries)
+        if not choices and ai.available:
+            ai.cooldown("invalid_batch",60)
+    async with lock:
+        with atomic():
+            if lease:
+                row=db.execute("SELECT value FROM settings WHERE key='ai_cache_lease'").fetchone()
+                if row and row["value"]==lease:
+                    for key,choice in choices.items():
+                        db.execute("INSERT OR IGNORE INTO ai_style_cache VALUES(?,?)",(key,choice))
+                    db.execute("DELETE FROM settings WHERE key='ai_cache_lease'")
+                else:
+                    choices={}
+            styles=cached_styles()
+            if styles:
+                # Upgrade only recent deterministic fallbacks. Existing AI
+                # provenance is preserved; no unbounded historical rewrite.
+                for row in db.execute("SELECT seq,body FROM balls WHERE match_id='demo' ORDER BY seq DESC LIMIT 160").fetchall():
+                    ball=json.loads(row["body"])
+                    changed=False
+                    for kind in (("commentary","summary") if ball["score"]["complete"] else ("commentary",)):
+                        if ball.get(kind+"Source")!="rules":
+                            continue
+                        key=style_key(ball,kind)
+                        fresh=key in choices and representatives[key][0]["seq"]==ball["seq"]
+                        if use_cached_style(ball,kind,styles,"llm" if fresh else "llm-cache"):
+                            changed=True
+                            event={"type":kind,"seq":ball["seq"],kind:ball[kind],"source":ball[kind+"Source"]}
+                            if kind=="summary":
+                                event["innings"]=ball["innings"]
+                            gateway.append(event)
+                    if changed:
+                        db.execute("UPDATE balls SET body=? WHERE seq=?",(json.dumps(ball),ball["seq"]))
+        gateway.committed()
+
+async def free_ai_worker():
+    while True:
+        try:
+            await free_ai_tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            import logging;logging.exception("Quota-aware AI cache refresh failed")
+        await asyncio.sleep(8)
+
 async def delivery(forced=None,automatic=False,seed=False):
     async with lock:
         with atomic():
@@ -314,11 +410,16 @@ async def delivery(forced=None,automatic=False,seed=False):
                 db.execute("DELETE FROM predictions WHERE match_id='demo' AND innings=? AND over>? AND points IS NULL",(ball["innings"],ball["over"]))
                 ball["summary"]=summary(s)
                 ball["summarySource"]="rules"
+            if ai.enabled and ai.free_mode:
+                styles=cached_styles()
+                use_cached_style(ball,"commentary",styles)
+                if s["complete"]:
+                    use_cached_style(ball,"summary",styles)
             db.execute("UPDATE balls SET body=? WHERE seq=?",(json.dumps(ball),ball["seq"]))
             gateway.append(ball)
             if closed:
                 gateway.append({"type":"leaderboard","leaderboard":leaderboard()})
-            if ai.enabled:
+            if ai.enabled and not ai.free_mode:
                 db.execute("INSERT OR IGNORE INTO ai_jobs(seq) VALUES(?)",(ball["seq"],))
         gateway.committed()
         if ball["wicket"] and push.enabled:
@@ -352,7 +453,7 @@ async def lifespan(app):
     await delivery({"runs":0},seed=True)
     workers=[asyncio.create_task(simulator())]
     if ai.enabled:
-        workers += [asyncio.create_task(ai_worker()) for _ in range(3)]
+        workers += [asyncio.create_task(free_ai_worker())] if ai.free_mode else [asyncio.create_task(ai_worker()) for _ in range(3)]
     try:
         yield
     finally:
@@ -418,7 +519,7 @@ async def matches():
     last=last_ball();s=next_state()
     return {"matches":[{"id":"demo","title":"India vs Australia","format":f"T{OVERS} demo","status":"live","teams":[{k:t[k] for k in ("code","name","flag")} for t in TEAMS],
                         "score":last["score"] if last else s,"lastSeq":last["seq"] if last else 0,"prediction":over_for_prediction(s),
-                        "oversPerInnings":OVERS,"aiMode":"llm" if ai.enabled else "rules","viewers":len(subscribers["demo"]),"pushEnabled":push.enabled}]}
+                        "oversPerInnings":OVERS,"aiMode":"llm" if ai.enabled else "rules","aiStatus":{**ai.status,"cachedStyles":len(cached_styles())},"viewers":len(subscribers["demo"]),"pushEnabled":push.enabled}]}
 
 def ball_rows(since):
     return [json.loads(r["body"]) for r in db.execute("SELECT body FROM balls WHERE match_id='demo' AND seq>? ORDER BY seq",(since,))]
@@ -519,11 +620,15 @@ async def chat(match_id:str,body:Chat,user=Depends(current_user)):
             count=db.execute("SELECT COUNT(*) FROM chat_attempts WHERE user_id=?",(user["id"],)).fetchone()[0]
             if count>=5: raise HTTPException(429,"Maximum 5 messages per 10 seconds")
             db.execute("INSERT INTO chat_attempts VALUES(?,?)",(user["id"],now))
-    if not await ai.moderate(message): raise HTTPException(422,"Message blocked by moderation")
+    allowed,source=await ai.moderation_decision(message)
+    if not allowed:
+        if source=="unavailable":
+            raise HTTPException(503,"AI moderation temporarily unavailable; try a short, friendly cricket message")
+        raise HTTPException(422,"Message blocked by moderation")
     async with lock:
         with atomic():
             cursor=db.execute("INSERT INTO chat(match_id,user_id,name,text,created) VALUES(?,?,?,?,?)",(match_id,user["id"],user["name"],message,now))
-            result={"type":"chat","id":cursor.lastrowid,"name":user["name"],"text":message,"created":now}
+            result={"type":"chat","id":cursor.lastrowid,"name":user["name"],"text":message,"created":now,"moderationSource":source}
             gateway.append(result)
         gateway.committed()
         return result
@@ -546,6 +651,26 @@ async def subscribe_push(body:PushSubscription,user=Depends(current_user)):
                         (body.endpoint,user["id"],body.keys.p256dh,body.keys.auth,time.time()))
     return {"status":"subscribed"}
 
+@app.post("/api/push/test")
+async def test_push(body:PushRemove,user=Depends(current_user)):
+    """One explicitly labeled test notification, only to the caller's registered browser."""
+    if not push.enabled:
+        raise HTTPException(503,"Web Push is not configured")
+    now=time.time()
+    async with lock:
+        with atomic():
+            subscription=db.execute("SELECT endpoint,p256dh,auth FROM push_subscriptions WHERE endpoint=? AND user_id=?",(body.endpoint,user["id"])).fetchone()
+            if not subscription:
+                raise HTTPException(404,"Enable alerts for this browser first")
+            last=db.execute("SELECT created FROM push_test_attempts WHERE user_id=?",(user["id"],)).fetchone()
+            if last and now-last["created"]<30:
+                raise HTTPException(429,"Wait 30 seconds before testing again")
+            db.execute("INSERT OR REPLACE INTO push_test_attempts VALUES(?,?)",(user["id"],now))
+    accepted=await push.send(dict(subscription),{"title":"Krikbuzz Live: test alert","body":"Wicket alerts are enabled for this browser. This is a test, not a match event.","tag":"krikbuzz-test","url":"/#match"})
+    if not accepted:
+        raise HTTPException(503,"Push service did not accept the test. Try re-enabling alerts.")
+    return {"status":"accepted"}
+
 @app.post("/api/push/unsubscribe")
 async def unsubscribe_push(body:PushRemove,user=Depends(current_user)):
     async with lock:
@@ -556,7 +681,7 @@ async def unsubscribe_push(body:PushRemove,user=Depends(current_user)):
 async def diagnostics(user=Depends(current_user)):
     if user["role"]!="admin": raise HTTPException(403,"Admin only")
     return {"instance":os.getenv("INSTANCE_ID","local"),"redisConfigured":bool(gateway.url),"redisConnected":gateway.connected,
-            "llmConfigured":ai.enabled,"pushEnabled":push.enabled,"eventCursor":gateway.cursor,"connectedClients":len(subscribers["demo"])}
+            "llmConfigured":ai.enabled,"aiStatus":{**ai.status,"cachedStyles":len(cached_styles())},"pushEnabled":push.enabled,"eventCursor":gateway.cursor,"connectedClients":len(subscribers["demo"])}
 
 def verified_facts():
     b=last_ball()

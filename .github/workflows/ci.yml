@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
-      - run: node --check frontend/app.js && node --check frontend/sw.js
+      - run: node --check frontend/app.js && node --check frontend/sw.js && node scripts/test_bonus_ui.cjs
       - run: python -m unittest discover -s tests -v
         env:
           TEST_REDIS_URL: redis://127.0.0.1:6379/0

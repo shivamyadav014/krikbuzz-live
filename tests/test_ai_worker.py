@@ -30,7 +30,7 @@ class Worker(unittest.TestCase):
                         "ADMIN_EMAIL":"admin@example.test","ADMIN_PASSWORD":"TestAdmin123!",
                         "BALL_INTERVAL":"2.7","OVERS_PER_INNINGS":"1","LLM_API_KEY":"mock-key",
                         "LLM_BASE_URL":f"http://127.0.0.1:{provider.server_port}/v1",
-                        "LLM_MODEL":"mock","REDIS_URL":"","VAPID_SUBJECT":""})
+                        "LLM_MODEL":"mock","LLM_QUOTA_MODE":"per_ball","REDIS_URL":"","VAPID_SUBJECT":""})
             proc=subprocess.Popen([sys.executable,"-m","uvicorn","main:app","--host","127.0.0.1","--port",str(port)],cwd=ROOT,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
             try:
                 with httpx.Client(base_url=f"http://127.0.0.1:{port}",timeout=5,trust_env=False) as c:

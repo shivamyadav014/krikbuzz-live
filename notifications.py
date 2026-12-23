@@ -62,28 +62,33 @@ class WebPush:
     def enabled(self):
         return self.sender is not None and self.public is not None
 
+    async def send(self, subscription, payload):
+        """Return whether the push service accepted a notification, not whether it was displayed."""
+        if not self.enabled or not valid_subscription(subscription["endpoint"],subscription["p256dh"],subscription["auth"]):
+            return False
+        s=subscription
+        async with self.semaphore:
+            try:
+                await asyncio.to_thread(self.sender,
+                    subscription_info={"endpoint":s["endpoint"],"keys":{"p256dh":s["p256dh"],"auth":s["auth"]}},
+                    data=json.dumps(payload), vapid_private_key=self.private,
+                    vapid_claims={"sub":self.subject},ttl=60,timeout=5)
+                return True
+            except self.error_type as exc:
+                status=getattr(getattr(exc,"response",None),"status_code",None)
+                if status in (404,410):
+                    async with self.lock:
+                        self.db.execute("DELETE FROM push_subscriptions WHERE endpoint=?",(s["endpoint"],))
+                else:
+                    logger.warning("Push delivery rejected (status %s)", status)
+            except Exception:
+                logger.warning("Push delivery failed")
+        return False
+
     async def wicket(self, ball):
         if not self.enabled:
             return
         async with self.lock:
             subscriptions=[dict(r) for r in self.db.execute("SELECT endpoint,p256dh,auth FROM push_subscriptions").fetchall()]
-        payload=json.dumps({"title":"Wicket! "+ball["batter"]+" is out","body":ball["commentary"],"seq":ball["seq"],"url":"/#match"})
-        async def one(s):
-            if not valid_subscription(s["endpoint"],s["p256dh"],s["auth"]):
-                return
-            async with self.semaphore:
-                try:
-                    await asyncio.to_thread(self.sender,
-                        subscription_info={"endpoint":s["endpoint"],"keys":{"p256dh":s["p256dh"],"auth":s["auth"]}},
-                        data=payload, vapid_private_key=self.private,
-                        vapid_claims={"sub":self.subject},ttl=60,timeout=5)
-                except self.error_type as exc:
-                    status=getattr(getattr(exc,"response",None),"status_code",None)
-                    if status in (404,410):
-                        async with self.lock:
-                            self.db.execute("DELETE FROM push_subscriptions WHERE endpoint=?",(s["endpoint"],))
-                    else:
-                        logger.warning("Push delivery rejected (status %s)", status)
-                except Exception:
-                    logger.warning("Push delivery failed")
-        await asyncio.gather(*(one(s) for s in subscriptions))
+        payload={"title":"Wicket! "+ball["batter"]+" is out","body":ball["commentary"],"seq":ball["seq"],"url":"/#match"}
+        await asyncio.gather(*(self.send(s,payload) for s in subscriptions))

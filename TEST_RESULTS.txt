@@ -6,3 +6,16 @@ GitHub Actions: prior deployed revision 02c1db8 passed the contract/scaling work
 Public deployed origin: https://krikbuzz-live-production-38baaa3d.up.railway.app
 Public test (23 Dec 2026 IST, user terminal output): 50 fans received ball #464. Max timestamp-to-receipt: 932.8 ms; receipt spread: 2.3 ms. Reconnect verified: 3 missed balls in order.
 Manual browser verification: health ok, continuously increasing ball sequence, stored commentarySource=llm, AI-selected innings highlights, fan leaderboard and chat populated, grounded top-scorer answer, push key endpoint enabled. Historical question refusal failed on the deployed revision; patched locally and regression tested here. Reverify it after redeploy. Actual background push receipt and provider quota endurance not independently verified.
+
+Quota-aware revision, local run: 17 tests PASS (17.791 seconds).
+50-client round-trip fan-out: 24.3 ms; two-process 50-client fan-out via durable fallback: max 52.7 ms.
+New tests: mock provider batch selection accepts only known keys; HTTP 429 cooldown suppresses further calls; safe sporting chat survives outage while abuse is blocked and unknown content fails closed; batch choice persists in SQLite and a later ball reuses it with fresh verified data. HTTP contract test also verifies safe fallback 200, unrecognized content 503 and abusive content 422.
+Previous live audit: normal chat returned 422 during provider failure and the recent 43 deliveries had rules-only commentary. Updated revision must be deployed and checked on Railway. The free-mode cache is AI-assisted templating, not guaranteed fresh LLM calls per ball. These new mock tests do not indicate available external provider quota or prove live deployment.
+
+Bonus polish revision: 18 Python tests PASS (16.994 seconds) and frontend Node mock checks PASS.
+50-client round-trip fan-out: 21.4 ms. Two-process 50-client durable fallback: max 98.1 ms.
+New push contract: authenticated browser ownership, 30-second per-user test rate limit, accepted mock push, no fake match delivery, real wicket payload and unsubscribe. New JS checks: shell precache, offline shell and restored scorecard, stale status, API bypass, service-worker notification click, install prompt, voice-to-Ask request, microphone denial. External Web Push, real installation/offline browser reload and physical microphone still require HTTPS device verification; local browser executable was unavailable, so the frontend checks used API mocks.
+
+Final merged revision (base 63248df): 18 Python tests PASS (16.269 seconds), frontend Node checks PASS. Both national flag files remain in the service-worker cache and live score rendering.
+Single-process 50-client round-trip fan-out: 19.1 ms; two-process 50-client durable fallback: max 101.6 ms.
+These are local checks, not measurements of the final Railway deployment. Re-run live checks and test real push, offline and microphone behavior after deploying.
