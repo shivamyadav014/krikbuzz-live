@@ -188,3 +188,32 @@ Over index zero-based in API, one-based in UI; innings number increases across l
 ## Known limits / honest readiness
 
 The Railway backend and GitHub repository are deployed; this quota-aware revision must be deployed and checked on the live host. Free-mode cached styles reduce quota use but do not guarantee strict fresh LLM generation for each ball. The prior live 50-fan test passed; GitHub CI verified real Redis in the two-instance test, but live Railway is single-instance. Actual push delivery, offline scorecard and microphone behavior should be demonstrated on the target browser before claiming bonus points. This is a competition demo, not a security-audited production sports platform.
+## Test Login Instructions
+Open the live application and select Sign in.
+Choose Create an account and register with a unique email.
+Use the registered credentials to test fan features.
+Administrator credentials are configured separately through environment variables.
+## Feature Status
+| Feature | Status |
+|---|---|
+| Authentication and roles | Implemented |
+| Live scoreboard | Implemented |
+| WebSocket replay | Tested |
+| Predictions and leaderboard | Implemented |
+| Moderated fan chat | Implemented |
+| AI commentary | Quota-aware fallback |
+| Grounded match Q&A | Implemented |
+| Redis scaling | Local multi-instance support |
+| Innings highlights | Implemented |
+| Push notifications | Device verification pending |
+| Offline PWA | Implemented |
+| Voice questions | Browser dependent |
+## AI Usage Log
+- ChatGPT assisted with architecture, implementation, debugging, testing and documentation.
+- Gemini integration supports commentary selection, moderation, match questions and innings highlights.
+- Match statistics are calculated from stored deliveries.
+- AI output is restricted to verified facts and supported choices.
+- Free API quota exhaustion can trigger deterministic fallback commentary.
+- Automated tests use mocked AI responses for reproducibility.
+## Architecture Documentation
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the system diagram, data model, reconnect strategy and scaling trade-offs.
