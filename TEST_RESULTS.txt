@@ -19,3 +19,18 @@ New push contract: authenticated browser ownership, 30-second per-user test rate
 Final merged revision (base 63248df): 18 Python tests PASS (16.269 seconds), frontend Node checks PASS. Both national flag files remain in the service-worker cache and live score rendering.
 Single-process 50-client round-trip fan-out: 19.1 ms; two-process 50-client durable fallback: max 101.6 ms.
 These are local checks, not measurements of the final Railway deployment. Re-run live checks and test real push, offline and microphone behavior after deploying.
+## Live Verification — 27 December 2026
+- Health endpoint: PASS
+- Demo match simulator: PASS
+- Consecutive delivery verification: 31 balls PASS
+- Sequence continuity: PASS
+- Legal-ball overs calculation: PASS
+- Non-empty commentary: PASS
+- AI provider status: OK
+- Cached AI styles: 14
+- Commentary source: llm-cache
+- Push notification backend: Enabled
+Limitations:
+- Cached commentary is not a fresh model call per delivery.
+- Physical device notification delivery requires verification.
+- Production hosting availability requires continued monitoring.
